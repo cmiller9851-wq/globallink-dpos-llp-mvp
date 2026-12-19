@@ -14,11 +14,11 @@ contract DPoSValidator is Context, Ownable {
     // 1. OPTIMIZED STATE VARIABLES (Storage Slot Packing)
     // ---------------------------------------------------------------------
 
-    // Slot 1: Packs stakeToken (20 bytes), validatorCount (8 bytes), rewardFeeBasisPoints (1 byte)
-    // Total used: 29 bytes. Saves 2+ full storage slots compared to using uint256 for all.
+    // Slot 1: Packs stakeToken (20 bytes), validatorCount (8 bytes), rewardFeeBasisPoints (2 bytes)
+    // Total used: 30 bytes. Saves 2+ full storage slots compared to using uint256 for all.
     address public stakeToken;        // The GLX-USD ERC20 token address
     uint64 public validatorCount;     // Current number of active validators (Reduced from uint256)
-    uint8 public rewardFeeBasisPoints; // The fee rate charged to delegators (e.g., 500 for 5%)
+    uint16 public rewardFeeBasisPoints; // The fee rate charged to delegators (e.g., 500 for 5%)
 
     // Slot 2: address (20 bytes)
     address public immutable admin;   // The address of the MultiSig DAO
