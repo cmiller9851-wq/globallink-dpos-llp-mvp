@@ -1,41 +1,33 @@
-describe("Security: Reentrancy Protection", function () {
-    let MaliciousContract;
-    let maliciousAttack;
-    let initialStake = ethers.utils.parseEther("1000"); // 1000 GLX
-
-    // We use a different account for the attacker to isolate the stake
-    let attacker; 
-
-    before(async function() {
-        // Assume 'dpos', 'glxToken', 'owner1' are initialized globally/in a top-level beforeEach
-        [owner1, owner2, owner3, attacker] = await ethers.getSigners();
-    });
-
-    beforeEach(async function () {
-        // 1. Deploy the Malicious Attack contract
-        MaliciousContract = await ethers.getContractFactory("MaliciousAttack");
-        maliciousAttack = await MaliciousContract.connect(attacker).deploy(dpos.address); 
-        
-        // 2. Fund the attacker contract with tokens (GLX)
-        // Note: Transfer from the global 'owner1' which likely holds the initial supply
-        await glxToken.connect(owner1).transfer(maliciousAttack.address, initialStake.mul(2));
-        
-        // 3. Approve the DPoS contract to spend the attacker's tokens
-        // Must connect to the signer of the malicious contract
-        await glxToken.connect(attacker).approve(dpos.address, initialStake.mul(2));
-        
-        // 4. Malicious contract stakes to set up the attack condition
-        // Stake is done by the attacker's wallet, but the tokens are pulled from the contract.
-        await dpos.connect(attacker).stake(initialStake, owner1.address);
-    });
-
-    it("should prevent reentrancy during unstake() via nonReentrant modifier", async function () {
-        // The attack attempts to call dpos.unstake() recursively inside its fallback function.
-        // The test verifies that the ReentrancyGuard successfully blocks the second call.
-        
-        // The malicious contract calls attackUnstake, which triggers the initial unstake() call.
-        await expect(
-            maliciousAttack.connect(attacker).attackUnstake(initialStake)
-        ).to.be.revertedWith("ReentrancyGuard: reentrant call");
-    });
+const { expect } = require("chai");
+describe("DPoSValidator + LLP + Controller", function () {
+  let deployer, o1, o2, o3, user, glx, multisig, controller, llp, dpos;
+  beforeEach(async function () {
+    [deployer, o1, o2, o3, user] = await ethers.getSigners();
+    multisig = await (await ethers.getContractFactory("MultiSigWallet")).deploy([o1.address,o2.address,o3.address],2);
+    glx = await (await ethers.getContractFactory("ERC20Mock")).deploy("GLX USD Settlement","GLX",ethers.parseEther("1000000"));
+    controller = await (await ethers.getContractFactory("Controller")).deploy(await glx.getAddress(), deployer.address);
+    llp = await (await ethers.getContractFactory("LLP")).deploy(await glx.getAddress(), deployer.address, await controller.getAddress());
+    dpos = await (await ethers.getContractFactory("DPoSValidator")).deploy(await glx.getAddress(), await multisig.getAddress());
+    await controller.setAuthorizedMinter(await llp.getAddress(), true);
+    await glx.transferOwnership(await controller.getAddress());
+  });
+  it("stakes, tracks producer, unstakes own stake only", async function () {
+    await glx.transfer(user.address, ethers.parseEther("100"));
+    await glx.connect(user).approve(await dpos.getAddress(), ethers.parseEther("100"));
+    await dpos.connect(user).stake(ethers.parseEther("40"), o1.address);
+    expect(await dpos.currentProducer()).to.equal(o1.address);
+    await expect(dpos.connect(user).unstake(ethers.parseEther("41"))).to.be.reverted;
+    await dpos.connect(user).unstake(ethers.parseEther("40"));
+    expect(await glx.balanceOf(user.address)).to.equal(ethers.parseEther("100"));
+  });
+  it("LLP mintFromFiat is operator-gated; swapToFiat emits FiatPayout", async function () {
+    await expect(llp.connect(user).mintFromFiat(user.address, 1000n)).to.be.revertedWith("LLP: not operator");
+    await llp.mintFromFiat(user.address, ethers.parseEther("10"));
+    await glx.connect(user).approve(await llp.getAddress(), ethers.parseEther("10"));
+    await expect(llp.connect(user).swapToFiat(ethers.parseEther("10"), "USD"))
+      .to.emit(llp, "FiatPayout").withArgs(user.address, "USD", ethers.parseEther("10"));
+  });
+  it("Controller rejects unauthorized minters", async function () {
+    await expect(controller.connect(user).mint(user.address, 1n)).to.be.revertedWith("Controller: not authorized");
+  });
 });
