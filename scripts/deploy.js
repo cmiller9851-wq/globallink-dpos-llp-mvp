@@ -1,93 +1,39 @@
-// scripts/deploy.js
-// ---------------------------------------------------------------
-// Deploys the entire GlobalLink MVP stack in a single run:
-// ERC20Mock -> MultiSigWallet -> LLP -> Controller -> DPoSValidator
-//
-// Crucially, the MultiSigWallet is set as the ADMIN_ROLE for the
-// Controller, LLP, and DPoSValidator contracts.
-// ---------------------------------------------------------------
-const { ethers } = require("hardhat");
-
-// --- CONFIGURATION ---
-const INITIAL_SUPPLY = ethers.utils.parseEther("1000000"); // 1 Million GLX
-const REQUIRED_CONFIRMATIONS = 2; // For 2-of-3 DAO
-
-async function main() {
-  console.log("🚀 Starting GlobalLink MVP Deployment...");
-
-  // 1️⃣ Get Signers and Define DAO Owners
-  const [deployer, owner1, owner2, owner3] = await ethers.getSigners();
-  const owners = [owner1.address, owner2.address, owner3.address];
-  console.log(`\nDeployer: ${deployer.address}`);
-  console.log(`DAO Owners: ${owners.slice(0, 3).join(', ')}`);
-  console.log(`DAO Quorum: ${REQUIRED_CONFIRMATIONS}-of-3`);
-  
-  // -----------------------------------------------------------------
-  // 2️⃣ Deploy the MultiSigWallet
-  // -----------------------------------------------------------------
-  const MultiSig = await ethers.getContractFactory("MultiSigWallet");
-  const multiSig = await MultiSig.deploy(owners, REQUIRED_CONFIRMATIONS);
-  await multiSig.deployed();
-  const multiSigAddress = multiSig.address;
-  console.log(`\n✅ MultiSigWallet (DAO Admin) deployed at: ${multiSigAddress}`);
-
-  // -----------------------------------------------------------------
-  // 3️⃣ Deploy the GLX-USD Token (ERC20Mock)
-  // -----------------------------------------------------------------
-  const ERC20Mock = await ethers.getContractFactory("ERC20Mock");
-  const glx = await ERC20Mock.deploy("GLX USD Settlement", "GLX", INITIAL_SUPPLY);
-  await glx.deployed();
-  const glxAddress = glx.address;
-  console.log(`✅ ERC20Mock (GLX-USD) deployed at: ${glxAddress}`);
-
-  // -----------------------------------------------------------------
-  // 4️⃣ Deploy the Core Contracts, passing MultiSig as the Admin
-  // -----------------------------------------------------------------
-
-  // 4a. Deploy Controller
-  const Controller = await ethers.getContractFactory("Controller");
-  const controller = await Controller.deploy(glxAddress, multiSigAddress); // token, admin
-  await controller.deployed();
-  const controllerAddress = controller.address;
-  console.log(`✅ Controller deployed at: ${controllerAddress}`);
-
-  // 4b. Deploy LLP
-  const LLP = await ethers.getContractFactory("LLP");
-  const llp = await LLP.deploy(glxAddress, multiSigAddress); // token, admin
-  await llp.deployed();
-  const llpAddress = llp.address;
-  console.log(`✅ LLP deployed at: ${llpAddress}`);
-
-  // 4c. Deploy DPoSValidator
-  const DPoSValidator = await ethers.getContractFactory("DPoSValidator");
-  const dpos = await DPoSValidator.deploy(glxAddress, multiSigAddress); // token, admin
-  await dpos.deployed();
-  const dposAddress = dpos.address;
-  console.log(`✅ DPoSValidator deployed at: ${dposAddress}`);
-
-  // -----------------------------------------------------------------
-  // 5️⃣ Final Configuration: Transfer Minter/Admin Roles (if necessary)
-  // -----------------------------------------------------------------
-  // In a production setup, the GLX token should be minter-restricted.
-  // Assuming ERC20Mock has transferOwnership, we pass it to the Controller.
-  try {
-      if (await glx.owner() !== controllerAddress) {
-          // This ensures only the DAO-controlled Controller can mint/burn GLX
-          await glx.transferOwnership(controllerAddress);
-          console.log(`\n🔑 Transferred GLX ownership to Controller (${controllerAddress}).`);
-      }
-  } catch (error) {
-      console.log("\n⚠️ Note: Could not transfer GLX ownership (ERC20Mock might not have transferOwnership). Skipping step.");
-  }
-
-
-  console.log("\n✨ MVP Deployment Complete. The system is governed by the MultiSigWallet.");
-  console.log("------------------------------------------------------------------\n");
+// Local/testnet only. Refuses mainnet (chainId 1). No keys in code.
+const { ethers, network } = require("hardhat");
+async function deploy(name, args) {
+  const c = await (await ethers.getContractFactory(name)).deploy(...args);
+  await c.waitForDeployment();
+  console.log(`${name}: ${await c.getAddress()}`);
+  return c;
 }
-
-main()
-  .then(() => process.exit(0))
-  .catch((error) => {
-    console.error(error);
-    process.exit(1);
-  });
+async function main() {
+  const { chainId } = await ethers.provider.getNetwork();
+  if (chainId === 1n) throw new Error("Refusing mainnet deploy");
+  const signers = await ethers.getSigners();
+  if (!signers.length) throw new Error("No deployer signer configured");
+  let owners;
+  if (process.env.DAO_OWNERS) {
+    owners = process.env.DAO_OWNERS.split(",").map(s => s.trim()).filter(Boolean);
+  } else if (network.name === "hardhat" || network.name === "localhost") {
+    if (signers.length < 4) throw new Error("Local deploy needs 4 signers");
+    owners = signers.slice(1, 4).map(s => s.address);
+  } else {
+    throw new Error("DAO_OWNERS env (3 comma-separated addresses) required off local network");
+  }
+  if (owners.length !== 3 || owners.some(a => !ethers.isAddress(a)) || new Set(owners.map(a=>a.toLowerCase())).size !== 3)
+    throw new Error("DAO_OWNERS must be 3 distinct valid addresses");
+  const multiSig = await deploy("MultiSigWallet", [owners, 2]);
+  const glx = await deploy("ERC20Mock", ["GLX USD Settlement", "GLX", ethers.parseEther("1000000")]);
+  const controller = await deploy("Controller", [await glx.getAddress(), await multiSig.getAddress()]);
+  const llp = await deploy("LLP", [await glx.getAddress(), await multiSig.getAddress(), await controller.getAddress()]);
+  const dpos = await deploy("DPoSValidator", [await glx.getAddress(), await multiSig.getAddress()]);
+  // LLP authorization + token ownership: setAuthorizedMinter is multisig-only after
+  // ownership transfer, so authorize via a multisig transaction in production.
+  // For local MVP the deployer is not multisig owner; log the required follow-ups.
+  await (await glx.transferOwnership(await controller.getAddress())).wait();
+  console.log("Required multisig follow-up: Controller.setAuthorizedMinter(LLP,true); LLP.setOperator(operator,true)");
+  console.log(JSON.stringify({network: network.name, chainId: chainId.toString(),
+    multiSig: await multiSig.getAddress(), glx: await glx.getAddress(),
+    controller: await controller.getAddress(), llp: await llp.getAddress(), dpos: await dpos.getAddress()}, null, 2));
+}
+main().catch(e => { console.error(e); process.exit(1); });

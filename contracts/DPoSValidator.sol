@@ -4,11 +4,12 @@ pragma solidity ^0.8.20;
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/utils/Context.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 // Define a maximum number of validators to prevent unbounded gas costs on iteration
 uint256 constant MAX_VALIDATORS = 100;
 
-contract DPoSValidator is Context, Ownable {
+contract DPoSValidator is Context, Ownable, ReentrancyGuard {
     
     // ---------------------------------------------------------------------
     // 1. OPTIMIZED STATE VARIABLES (Storage Slot Packing)
@@ -27,6 +28,8 @@ contract DPoSValidator is Context, Ownable {
     mapping(address => bool) public isValidator;
     mapping(address => uint256) public validatorStake; // Total stake assigned to this validator
     mapping(address => address) public delegation;     // User => Validator they delegated to
+    mapping(address => uint256) public delegatorStake;
+    address[] public validators;
 
     // ---------------------------------------------------------------------
     // 2. EVENTS
@@ -40,6 +43,8 @@ contract DPoSValidator is Context, Ownable {
     // 3. CONSTRUCTOR
     // ---------------------------------------------------------------------
     constructor(address _stakeToken, address _admin) Ownable(_admin) {
+        require(_stakeToken != address(0), "DPoS: invalid token");
+        require(_admin != address(0), "DPoS: invalid admin");
         // Sets the MultiSig wallet as the contract owner/admin
         admin = _admin;
         stakeToken = _stakeToken;
@@ -51,7 +56,7 @@ contract DPoSValidator is Context, Ownable {
     // 4. TRANSACTIONAL FUNCTIONS (Optimized for Gas)
     // ---------------------------------------------------------------------
 
-    function stake(uint256 amount, address validatorAddr) external {
+    function stake(uint256 amount, address validatorAddr) external nonReentrant {
         // OPTIMIZATION: Cache Storage Reads (stakeToken, validatorCount) into Memory
         address tokenAddress = stakeToken;
         uint64 currentValidatorCount = validatorCount;
@@ -67,7 +72,8 @@ contract DPoSValidator is Context, Ownable {
                 require(currentValidatorCount < MAX_VALIDATORS, "DPoS: Validator set is full");
                 isValidator[validatorAddr] = true;
                 // Update storage once with the incremented value
-                validatorCount = currentValidatorCount + 1; 
+                validatorCount = currentValidatorCount + 1;
+                validators.push(validatorAddr); 
             }
             delegation[_msgSender()] = validatorAddr;
         } else {
@@ -84,11 +90,14 @@ contract DPoSValidator is Context, Ownable {
             ), "DPoS: Token transfer failed");
 
         validatorStake[validatorAddr] += amount;
+        delegatorStake[_msgSender()] += amount;
         
         emit Staked(_msgSender(), amount, validatorAddr);
     }
 
-    function unstake(uint256 amount) external {
+    function unstake(uint256 amount) external nonReentrant {
+        require(amount > 0, "DPoS: amount required");
+        require(delegatorStake[_msgSender()] >= amount, "DPoS: unstake exceeds own stake");
         // OPTIMIZATION: Cache Storage Read
         address tokenAddress = stakeToken;
 
@@ -98,6 +107,7 @@ contract DPoSValidator is Context, Ownable {
 
         // Update stake
         validatorStake[validatorAddr] -= amount;
+        delegatorStake[_msgSender()] -= amount;
 
         // Transfer tokens back to the user (uses cached tokenAddress)
         require(IERC20(tokenAddress).transfer(
@@ -106,7 +116,7 @@ contract DPoSValidator is Context, Ownable {
             ), "DPoS: Token transfer failed");
 
         // Clear delegation if stake is zero
-        if (validatorStake[validatorAddr] == 0) {
+        if (delegatorStake[_msgSender()] == 0) {
             // Note: isValidator remains true until a DAO governance action removes them.
             delegation[_msgSender()] = address(0);
         }
@@ -142,25 +152,15 @@ contract DPoSValidator is Context, Ownable {
         address highestStaker = address(0);
         uint256 maxStake = 0;
         
-        // NOTE: This loop is gas-expensive if validatorCount is large.
-        // It should be replaced in the scaling phase.
-        // For MVP simplicity, we iterate over the known validator addresses (if tracked).
-        // Since we don't have a simple iterable array of validators in this MVP, 
-        // this function is currently non-functional/conceptual. 
-        // We return the highest staker for the current MVP purpose.
-        
-        // *** CONCEPTUAL LOGIC ***
-        // if (validatorStake[someValidator] > maxStake) { maxStake = ... }
-
+        for (uint256 i = 0; i < validators.length; i++) {
+            if (validatorStake[validators[i]] > maxStake) {
+                maxStake = validatorStake[validators[i]];
+                highestStaker = validators[i];
+            }
+        }
         return highestStaker; 
     }
 
-    // Placeholder for reward calculation (actual logic is complex and often off-chain)
-    function calculateRewards(address validatorAddr) public view returns (uint256) {
-        // Simple mock return for testing the claimRewards function
-        if (validatorStake[validatorAddr] > 1000) {
-            return 500 * (validatorStake[validatorAddr] / 1000); 
-        }
-        return 0;
-    }
+    // No funded reward pool in MVP: rewards are zero until one is implemented.
+    function calculateRewards(address) public pure returns (uint256) { return 0; }
 }

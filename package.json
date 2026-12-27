@@ -4,10 +4,19 @@
   "private": true,
   "description": "GlobalLink DPoS / LLP MVP contracts (Hardhat)",
   "scripts": {
-    "compile": "hardhat compile"
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "validate": "python3 scripts/validate_manifests.py",
+    "deploy:local": "hardhat run scripts/deploy.js --network hardhat",
+    "monitor": "node off-chain-service/llp_monitor.js",
+    "mock-api": "node off-chain-service/mock-llp-api.js"
   },
   "dependencies": {
-    "@openzeppelin/contracts": "^5.0.2"
+    "@openzeppelin/contracts": "^5.0.2",
+    "axios": "^1.7.0",
+    "ethers": "^6.13.0",
+    "express": "^4.19.0",
+    "socket.io": "^4.7.0"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
